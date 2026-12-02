@@ -9,6 +9,39 @@
    */
   var DEMO_FORM_ENDPOINT = "";
 
+  /*
+   * When no endpoint is set and the page is hosted as a claude.ai artifact,
+   * requests are saved to the artifact's database under
+   * demo_requests/<visitor id>/items/<auto id>.
+   */
+  function saveToArtifactDb(form) {
+    var unavailable = function () {
+      var e = new Error("unavailable");
+      e.userMessage = "Online requests aren't available in this view. Please contact PCI Tech Center directly.";
+      return e;
+    };
+    if (!window.claude || typeof window.claude.use !== "function") {
+      return Promise.reject(unavailable());
+    }
+    return Promise.all([window.claude.use("db"), window.claude.use("user")]).then(function (caps) {
+      var db = caps[0], user = caps[1];
+      if (!db || !user) throw unavailable();
+      return user.id().then(function (uid) {
+        if (!uid) throw unavailable();
+        var f = new FormData(form);
+        var val = function (k) { return String(f.get(k) || "").trim().slice(0, 2000); };
+        return db.collection("demo_requests/" + uid + "/items").add({
+          name: val("name"),
+          org: val("org"),
+          email: val("email"),
+          type: val("type"),
+          message: val("message"),
+          submittedAt: new Date().toISOString()
+        });
+      });
+    });
+  }
+
   var nav = document.querySelector(".nav");
   var toggle = document.querySelector(".nav__toggle");
   var menu = document.getElementById("nav-menu");
@@ -109,20 +142,26 @@
       form.reset();
     };
 
-    if (!DEMO_FORM_ENDPOINT) { done(); return; }
-
     var btn = form.querySelector('button[type="submit"]');
-    btn.disabled = true;
-    fetch(DEMO_FORM_ENDPOINT, {
-      method: "POST",
-      headers: { Accept: "application/json" },
-      body: new FormData(form)
-    }).then(function (res) {
-      if (!res.ok) throw new Error(res.status);
-      done();
-    }).catch(function () {
-      status.textContent = "Sorry, something went wrong. Please try again.";
+    var fail = function (msg) {
+      status.textContent = msg || "Your request didn't go through. Please try again in a moment.";
       status.classList.add("err");
+    };
+    btn.disabled = true;
+
+    var send;
+    if (DEMO_FORM_ENDPOINT) {
+      send = fetch(DEMO_FORM_ENDPOINT, {
+        method: "POST",
+        headers: { Accept: "application/json" },
+        body: new FormData(form)
+      }).then(function (res) { if (!res.ok) throw new Error(res.status); });
+    } else {
+      send = saveToArtifactDb(form);
+    }
+
+    send.then(done).catch(function (err) {
+      fail(err && err.userMessage);
     }).finally(function () { btn.disabled = false; });
   });
 
